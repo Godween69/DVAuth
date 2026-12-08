@@ -300,6 +300,7 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
       assert.equal(mailBegin.status, 200, 'DV-VPN source cooldown не должен блокировать DVMail');
 
       await pool.query("UPDATE source_throttles SET locked_until = now() - interval '1 second' WHERE client = 'dv-vpn' AND source = '10.22.0.1'");
+      await pool.query("UPDATE attempts SET at = now() - interval '16 minutes' WHERE client = 'dv-vpn' AND ip = '10.22.0.1'");
       const afterCooldown = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_C });
       assert.equal(afterCooldown.status, 200);
       await clear();
