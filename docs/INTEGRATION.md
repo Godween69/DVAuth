@@ -118,7 +118,7 @@ QR для телефона лучше дополнить ссылкой: тот 
 
 ## Отдельная политика DV-VPN
 
-Для приложения с id `dv-vpn` в `DVAUTH_CLIENTS` задаётся `secondFactorPolicy: "dv-vpn"`. Политика не применяется к DVCloud и DVMail:
+Для приложения с id `dv-vpn` в `DVAUTH_CLIENTS` задаётся `secondFactorPolicy: "dv-vpn"`. DVAuth проверяет только второй фактор и не проверяет пароль. DV-VPN Backend обязан вызывать `POST /v1/login/begin` только после успешной проверки Argon2id password; повторный challenge выдаётся только в новом login flow после повторной проверки пароля. Политика не применяется к DVCloud и DVMail:
 
 - после проверки пароля `POST /v1/login/begin` выдаёт challenge на 180 секунд;
 - пять неверных TOTP или backup-кодов исчерпывают только этот challenge (`CHALLENGE_EXHAUSTED`); следующая попытка возможна только после новой успешной проверки пароля и нового `login/begin`;
