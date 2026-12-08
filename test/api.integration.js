@@ -253,6 +253,14 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
       }
       const throttled = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_C });
       assert.equal(throttled.json.error, 'SECOND_FACTOR_THROTTLED');
+
+      await enrollTotp(VPN3, SECRET_A);
+      const cloudBegin = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_A });
+      assert.equal(cloudBegin.status, 200, 'DV-VPN source cooldown не должен блокировать DVCloud');
+      await enrollTotp(VPN3, SECRET_B);
+      const mailBegin = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_B });
+      assert.equal(mailBegin.status, 200, 'DV-VPN source cooldown не должен блокировать DVMail');
+
       await pool.query("UPDATE source_throttles SET locked_until = now() - interval '1 second' WHERE client = 'dv-vpn' AND source = '10.22.0.1'");
       const afterCooldown = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_C });
       assert.equal(afterCooldown.status, 200);
