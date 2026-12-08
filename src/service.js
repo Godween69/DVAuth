@@ -159,7 +159,9 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
     const lifetimeSeconds = isDvVpn(client) ? CHALLENGE_SECONDS : TICKET_MINUTES * 60;
     await q('INSERT INTO tickets (token_hash, client, subject, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))', [sha256(token), client, subject, lifetimeSeconds]);
     await event(client, subject, 'login.begin', ip);
-    return { required: true, ticket: token, methods: st.methods, expiresIn: lifetimeSeconds };
+    return isDvVpn(client)
+      ? { required: true, ticket: token, methods: st.methods, expiresIn: lifetimeSeconds }
+      : { required: true, ticket: token, methods: st.methods };
   }
 
   async function ticket(client, token) {
@@ -274,24 +276,60 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
   // Вызывается приложением чата (из интернета, без доверия). Что угодно неверное засчитывается как попытка.
   async function chatConfirm(challengeId, number, openidToken, ip) {
     const lockKey = `c:${ip}`.slice(0, 200);
-    await assertNotLocked(lockKey, ip);
-    const bad = async (status, code, msg) => {
+    const ch = (await q(
+      'SELECT id, client, subject, purpose, number, state, fails, expires_at > now() AS active FROM challenges WHERE id = $1',
+      [String(challengeId).slice(0, 64)],
+    )).rows[0];
+    if (!ch) {
+      await assertNotLocked(lockKey, ip);
       await recordFail(lockKey, ip);
+      throw new ApiError(404, 'not_found', 'Запрос входа не найден или устарел');
+    }
+
+    const dvVpn = isDvVpn(ch.client);
+    if (dvVpn) {
+      await assertDvVpnPolicy(ch.client, ip);
+      if (ch.state === 'dead' && Number(ch.fails) >= MAX_TICKET_FAILS) {
+        throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Начните вход после повторной проверки пароля.');
+      }
+    } else {
+      await assertNotLocked(lockKey, ip);
+    }
+
+    const bad = async (status, code, msg) => {
+      if (dvVpn) await recordDvVpnFail(ch.client, ch.subject, ip);
+      else await recordFail(lockKey, ip);
       throw new ApiError(status, code, msg);
     };
-    const ch = (await q("SELECT id, client, subject, purpose, number FROM challenges WHERE id = $1 AND state = 'pending' AND expires_at > now()", [String(challengeId).slice(0, 64)])).rows[0];
-    if (!ch) return bad(404, 'not_found', 'Запрос входа не найден или устарел');
+
+    if (ch.state !== 'pending' || !ch.active) {
+      if (dvVpn && Number(ch.fails) >= MAX_TICKET_FAILS) {
+        throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Начните вход после повторной проверки пароля.');
+      }
+      throw new ApiError(404, 'not_found', 'Запрос входа не найден или устарел');
+    }
+
     if (number !== ch.number) {
-      const f = (await q("UPDATE challenges SET fails = fails + 1, state = CASE WHEN fails + 1 >= $2 THEN 'dead' ELSE state END WHERE id = $1 RETURNING fails", [ch.id, MAX_NUMBER_FAILS])).rows[0].fails;
-      await recordFail(lockKey, ip);
-      throw new ApiError(401, 'invalid_number', f >= MAX_NUMBER_FAILS ? 'Неверное число. Запрос отменён, начните вход заново.' : 'Неверное число');
+      const maxFails = dvVpn ? MAX_TICKET_FAILS : MAX_NUMBER_FAILS;
+      const failed = (await q(
+        "UPDATE challenges SET fails = fails + 1, state = CASE WHEN fails + 1 >= $2 THEN 'dead' ELSE state END WHERE id = $1 RETURNING fails",
+        [ch.id, maxFails],
+      )).rows[0];
+      const failures = Number(failed?.fails ?? 0);
+      if (dvVpn) await recordDvVpnFail(ch.client, ch.subject, ip);
+      else await recordFail(lockKey, ip);
+      if (dvVpn && failures >= MAX_TICKET_FAILS) {
+        throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Начните вход после повторной проверки пароля.');
+      }
+      throw new ApiError(401, 'invalid_number', failures >= maxFails
+        ? 'Неверное число. Запрос отменён, начните вход заново.'
+        : 'Неверное число');
     }
     const matrixId = await matrix.whoIs(openidToken);
     if (!matrixId) return bad(401, 'not_verified', 'Чат не подтвердил, кто вы');
     if (ch.purpose === 'login') {
       const link = (await q('SELECT matrix_id FROM chat_links WHERE client = $1 AND subject = $2', [ch.client, ch.subject])).rows[0];
       if (link?.matrix_id !== matrixId) {
-        // Подтверждает чужой аккаунт: запрос сгорает, чтобы его нельзя было перебирать.
         await q("UPDATE challenges SET state = 'dead' WHERE id = $1", [ch.id]);
         await event(ch.client, ch.subject, 'login.chat.wrong-account', ip);
         return bad(403, 'wrong_account', 'Этот аккаунт чата не привязан к этому входу');
