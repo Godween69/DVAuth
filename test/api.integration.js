@@ -289,6 +289,7 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
           if (challenge === 1 && n === 4) assert.equal(failed.json.error, 'CHALLENGE_EXHAUSTED');
         }
       }
+      await pool.query("DELETE FROM source_throttles WHERE client = 'dv-vpn' AND source = '10.22.0.1'");
       const throttled = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_C });
       assert.equal(throttled.json.error, 'SECOND_FACTOR_THROTTLED');
 
