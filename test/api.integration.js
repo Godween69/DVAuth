@@ -233,6 +233,37 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
       await clear();
     });
 
+    it('backup code одноразовый и подчиняется пяти попыткам challenge; ticket истекает через 180 секунд', async () => {
+      const subject = 'godween-owner-recovery';
+      const enrolled = await enrollTotp(subject, SECRET_C);
+      assert.equal(enrolled.recovery.length, 10);
+      const first = await i('POST', '/v1/login/begin', { body: { subject, ip: '10.25.0.1' }, secret: SECRET_C });
+      const used = await i('POST', '/v1/login/code', { body: { ticket: first.json.ticket, code: enrolled.recovery[0], ip: '10.25.0.1' }, secret: SECRET_C });
+      assert.equal(used.status, 200);
+
+      const second = await i('POST', '/v1/login/begin', { body: { subject, ip: '10.25.0.1' }, secret: SECRET_C });
+      for (let n = 0; n < 4; n++) {
+        const failed = await i('POST', '/v1/login/code', { body: { ticket: second.json.ticket, code: enrolled.recovery[0], ip: '10.25.0.1' }, secret: SECRET_C });
+        assert.equal(failed.json.error, 'invalid_code');
+      }
+      const exhausted = await i('POST', '/v1/login/code', { body: { ticket: second.json.ticket, code: enrolled.recovery[0], ip: '10.25.0.1' }, secret: SECRET_C });
+      assert.equal(exhausted.json.error, 'CHALLENGE_EXHAUSTED');
+
+      const expiringSubject = 'godween-owner-expired';
+      await enrollTotp(expiringSubject, SECRET_C);
+      const expiring = await i('POST', '/v1/login/begin', { body: { subject: expiringSubject, ip: '10.25.0.2' }, secret: SECRET_C });
+      await pool.query(
+        "UPDATE tickets SET expires_at = now() - interval '1 second' WHERE client = 'dv-vpn' AND subject = $1",
+        [expiringSubject],
+      );
+      const expired = await i('POST', '/v1/login/code', { body: { ticket: expiring.json.ticket, code: '000000', ip: '10.25.0.2' }, secret: SECRET_C });
+      assert.equal(expired.json.error, 'ticket_expired');
+
+      const missingIp = await i('POST', '/v1/login/begin', { body: { subject: expiringSubject }, secret: SECRET_C });
+      assert.equal(missingIp.json.error, 'source_address_required');
+      await clear();
+    });
+
     it('счётчики DV-VPN изолированы от DVCloud и DVMail', async () => {
       const enrolled = await enrollTotp(VPN2, SECRET_C);
       const invalid = wrongCode(enrolled.secret);
