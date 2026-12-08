@@ -132,6 +132,14 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
 
   // Проверка кода для чувствительных действий в приложении (смена настроек и т.п.), с ограничением перебора.
   async function check(client, subject, code, ip) {
+    if (isDvVpn(client)) {
+      await assertDvVpnPolicy(client, ip);
+      if (!(await checkFactor(client, subject, code))) {
+        await recordDvVpnFail(client, subject, ip);
+        throw new ApiError(401, 'invalid_code', 'Неверный код');
+      }
+      return { ok: true };
+    }
     await assertNotLocked(subjKey(client, subject), ip);
     if (!(await checkFactor(client, subject, code))) {
       await recordFail(subjKey(client, subject), ip);
@@ -142,33 +150,48 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
 
   // ---------- вход: талон и второй шаг ----------
   async function loginBegin(client, subject, ip) {
-    await assertNotLocked(subjKey(client, subject), ip);
+    if (isDvVpn(client)) await assertDvVpnPolicy(client, ip);
+    else await assertNotLocked(subjKey(client, subject), ip);
     const st = await status(client, subject);
     if (!st.enabled) return { required: false };
     await q('DELETE FROM tickets WHERE expires_at < now()');
     const token = randomBytes(32).toString('base64url');
-    await q('INSERT INTO tickets (token_hash, client, subject, expires_at) VALUES ($1, $2, $3, now() + make_interval(mins => $4))', [sha256(token), client, subject, TICKET_MINUTES]);
+    const lifetimeSeconds = isDvVpn(client) ? CHALLENGE_SECONDS : TICKET_MINUTES * 60;
+    await q('INSERT INTO tickets (token_hash, client, subject, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))', [sha256(token), client, subject, lifetimeSeconds]);
     await event(client, subject, 'login.begin', ip);
-    return { required: true, ticket: token, methods: st.methods };
+    return { required: true, ticket: token, methods: st.methods, expiresIn: lifetimeSeconds };
   }
 
   async function ticket(client, token) {
-    const r = (await q('SELECT id, subject FROM tickets WHERE token_hash = $1 AND client = $2 AND expires_at > now() AND fails < $3', [sha256(token), client, MAX_TICKET_FAILS])).rows[0];
+    const r = (await q('SELECT id, subject, fails FROM tickets WHERE token_hash = $1 AND client = $2 AND expires_at > now()', [sha256(token), client])).rows[0];
     if (!r) throw new ApiError(401, 'ticket_expired', 'Время входа истекло. Войдите заново.');
+    if (Number(r.fails) >= MAX_TICKET_FAILS) {
+      if (isDvVpn(client)) throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Войдите заново.');
+      throw new ApiError(401, 'ticket_expired', 'Время входа истекло. Войдите заново.');
+    }
     return r;
   }
 
   async function loginCode(client, token, code, ip) {
     const t = await ticket(client, token);
-    await assertNotLocked(subjKey(client, t.subject), ip);
+    if (isDvVpn(client)) await assertDvVpnPolicy(client, ip);
+    else await assertNotLocked(subjKey(client, t.subject), ip);
     if (!(await checkFactor(client, t.subject, code))) {
-      await q('UPDATE tickets SET fails = fails + 1 WHERE id = $1', [t.id]);
-      await recordFail(subjKey(client, t.subject), ip);
-      await event(client, t.subject, 'login.code.fail', ip);
+      const failed = await q('UPDATE tickets SET fails = fails + 1 WHERE id = $1 RETURNING fails', [t.id]);
+      if (isDvVpn(client)) {
+        await recordDvVpnFail(client, t.subject, ip);
+        await event(client, t.subject, 'login.code.fail', ip);
+        if (Number(failed.rows[0]?.fails) >= MAX_TICKET_FAILS) {
+          throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Войдите заново.');
+        }
+      } else {
+        await recordFail(subjKey(client, t.subject), ip);
+        await event(client, t.subject, 'login.code.fail', ip);
+      }
       throw new ApiError(401, 'invalid_code', 'Неверный код');
     }
     await q('DELETE FROM tickets WHERE id = $1', [t.id]);
-    await clearFails(subjKey(client, t.subject));
+    if (!isDvVpn(client)) await clearFails(subjKey(client, t.subject));
     await event(client, t.subject, 'login.code.ok', ip);
     return { ok: true, subject: t.subject };
   }
