@@ -179,7 +179,11 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
     if (isDvVpn(client)) await assertDvVpnPolicy(client, ip);
     else await assertNotLocked(subjKey(client, t.subject), ip);
     if (!(await checkFactor(client, t.subject, code))) {
-      const failed = await q('UPDATE tickets SET fails = fails + 1 WHERE id = $1 RETURNING fails', [t.id]);
+      const failed = await q('UPDATE tickets SET fails = fails + 1 WHERE id = $1 AND fails < $2 RETURNING fails', [t.id, MAX_TICKET_FAILS]);
+      if (!failed.rows[0]) {
+        if (isDvVpn(client)) throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Войдите заново.');
+        throw new ApiError(401, 'ticket_expired', 'Время входа истекло. Войдите заново.');
+      }
       if (isDvVpn(client)) {
         await recordDvVpnFail(client, t.subject, ip);
         await event(client, t.subject, 'login.code.fail', ip);
@@ -312,10 +316,14 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
     if (number !== ch.number) {
       const maxFails = dvVpn ? MAX_TICKET_FAILS : MAX_NUMBER_FAILS;
       const failed = (await q(
-        "UPDATE challenges SET fails = fails + 1, state = CASE WHEN fails + 1 >= $2 THEN 'dead' ELSE state END WHERE id = $1 RETURNING fails",
+        "UPDATE challenges SET fails = fails + 1, state = CASE WHEN fails + 1 >= $2 THEN 'dead' ELSE state END WHERE id = $1 AND state = 'pending' AND fails < $2 RETURNING fails",
         [ch.id, maxFails],
       )).rows[0];
-      const failures = Number(failed?.fails ?? 0);
+      if (!failed) {
+        if (dvVpn) throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Начните вход после повторной проверки пароля.');
+        throw new ApiError(404, 'not_found', 'Запрос входа не найден или устарел');
+      }
+      const failures = Number(failed.fails);
       if (dvVpn) await recordDvVpnFail(ch.client, ch.subject, ip);
       else await recordFail(lockKey, ip);
       if (dvVpn && failures >= MAX_TICKET_FAILS) {
