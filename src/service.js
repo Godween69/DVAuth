@@ -21,6 +21,12 @@ const MAX_FAILS_PER_IP = 30; // за 15 минут, только политик�
 const RECOVERY_COUNT = 10;
 const sha256 = (s) => createHash('sha256').update(s).digest();
 
+export function dvVpnProgressiveDelayMs(globalFailures) {
+  if (!Number.isSafeInteger(globalFailures) || globalFailures < DVPN_MAX_GLOBAL_FAILS) return 0;
+  const exponent = Math.min(globalFailures - DVPN_MAX_GLOBAL_FAILS, 7);
+  return Math.min(DVPN_GLOBAL_DELAY_MAX_MS, DVPN_GLOBAL_DELAY_BASE_MS * (2 ** exponent));
+}
+
 export function createService({ db, cfg, matrix, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const q = (text, params) => db.query(text, params);
   const totpOn = cfg.totpKey !== '';
@@ -44,6 +50,7 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
   const clearFails = (key) => q('DELETE FROM attempts WHERE key = $1 AND client IS NULL', [key]);
 
   async function assertDvVpnSourceAllowed(client, ip) {
+    await q("DELETE FROM source_throttles WHERE locked_until < now() - interval '1 day'");
     const row = (await q(
       'SELECT locked_until FROM source_throttles WHERE client = $1 AND source = $2',
       [client, ip],
@@ -60,9 +67,9 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
     );
     const counts = (await q(
       `SELECT
-         (SELECT count(*) FROM attempts WHERE client = $1 AND ip = $2 AND at > now() - interval '15 minutes') AS by_source,
-         (SELECT count(*) FROM attempts WHERE client = $1 AND at > now() - interval '15 minutes') AS global_count`,
-      [client, ip],
+         (SELECT count(*) FROM attempts WHERE client = $1 AND ip = $2 AND at > now() - make_interval(mins => $3)) AS by_source,
+         (SELECT count(*) FROM attempts WHERE client = $1 AND at > now() - make_interval(mins => $3)) AS global_count`,
+      [client, ip, DVPN_SOURCE_WINDOW_MINUTES],
     )).rows[0];
     if (Number(counts.by_source) >= DVPN_MAX_SOURCE_FAILS) {
       await q(
@@ -73,11 +80,8 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
       );
     }
     const globalCount = Number(counts.global_count);
-    if (globalCount >= DVPN_MAX_GLOBAL_FAILS) {
-      const exponent = Math.min(globalCount - DVPN_MAX_GLOBAL_FAILS, 7);
-      const delayMs = Math.min(DVPN_GLOBAL_DELAY_MAX_MS, DVPN_GLOBAL_DELAY_BASE_MS * (2 ** exponent));
-      await wait(delayMs);
-    }
+    const delayMs = dvVpnProgressiveDelayMs(globalCount);
+    if (delayMs > 0) await wait(delayMs);
     return { sourceFailures: Number(counts.by_source), globalFailures: globalCount };
   }
 
