@@ -10,22 +10,29 @@ const TICKET_MINUTES = 5;
 const MAX_TICKET_FAILS = 5;
 const CHALLENGE_SECONDS = 180;
 const MAX_NUMBER_FAILS = 3;
-const MAX_FAILS_PER_SUBJECT = 5; // за 15 минут
-const MAX_FAILS_PER_IP = 30; // за 15 минут
+const DVPN_MAX_SOURCE_FAILS = 10;
+const DVPN_MAX_GLOBAL_FAILS = 20;
+const DVPN_SOURCE_WINDOW_MINUTES = 15;
+const DVPN_SOURCE_COOLDOWN_MINUTES = 15;
+const DVPN_GLOBAL_DELAY_BASE_MS = 250;
+const DVPN_GLOBAL_DELAY_MAX_MS = 30_000;
+const MAX_FAILS_PER_SUBJECT = 5; // за 15 минут, только политика по умолчанию
+const MAX_FAILS_PER_IP = 30; // за 15 минут, только политика по умолчанию
 const RECOVERY_COUNT = 10;
 const sha256 = (s) => createHash('sha256').update(s).digest();
 
-export function createService({ db, cfg, matrix }) {
+export function createService({ db, cfg, matrix, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const q = (text, params) => db.query(text, params);
   const totpOn = cfg.totpKey !== '';
+  const isDvVpn = (client) => cfg.clients.find((c) => c.id === client)?.secondFactorPolicy === 'dv-vpn';
 
   // ---------- ограничение перебора ----------
   async function assertNotLocked(key, ip) {
     await q("DELETE FROM attempts WHERE at < now() - interval '1 day'");
     const c = (
       await q(
-        `SELECT (SELECT count(*) FROM attempts WHERE key = $1 AND at > now() - interval '15 minutes') AS by_key,
-                (SELECT count(*) FROM attempts WHERE ip = $2 AND at > now() - interval '15 minutes') AS by_ip`,
+        `SELECT (SELECT count(*) FROM attempts WHERE key = $1 AND client IS NULL AND at > now() - interval '15 minutes') AS by_key,
+                (SELECT count(*) FROM attempts WHERE ip = $2 AND client IS NULL AND at > now() - interval '15 minutes') AS by_ip`,
         [key, ip],
       )
     ).rows[0];
@@ -33,8 +40,50 @@ export function createService({ db, cfg, matrix }) {
       throw new ApiError(429, 'locked', 'Слишком много попыток. Подождите 15 минут.');
     }
   }
-  const recordFail = (key, ip) => q('INSERT INTO attempts (key, ip) VALUES ($1, $2)', [key, ip]);
-  const clearFails = (key) => q('DELETE FROM attempts WHERE key = $1', [key]);
+  const recordFail = (key, ip) => q('INSERT INTO attempts (key, ip, client) VALUES ($1, $2, NULL)', [key, ip]);
+  const clearFails = (key) => q('DELETE FROM attempts WHERE key = $1 AND client IS NULL', [key]);
+
+  async function assertDvVpnSourceAllowed(client, ip) {
+    const row = (await q(
+      'SELECT locked_until FROM source_throttles WHERE client = $1 AND source = $2',
+      [client, ip],
+    )).rows[0];
+    if (row && new Date(row.locked_until).getTime() > Date.now()) {
+      throw new ApiError(429, 'SECOND_FACTOR_THROTTLED', 'Слишком много попыток с этого адреса. Повторите позже.');
+    }
+  }
+
+  async function recordDvVpnFail(client, subject, ip) {
+    await q(
+      'INSERT INTO attempts (key, ip, client) VALUES ($1, $2, $3)',
+      [`s:${client}:${subject}`.slice(0, 200), ip, client],
+    );
+    const counts = (await q(
+      `SELECT
+         (SELECT count(*) FROM attempts WHERE client = $1 AND ip = $2 AND at > now() - interval '15 minutes') AS by_source,
+         (SELECT count(*) FROM attempts WHERE client = $1 AND at > now() - interval '15 minutes') AS global_count`,
+      [client, ip],
+    )).rows[0];
+    if (Number(counts.by_source) >= DVPN_MAX_SOURCE_FAILS) {
+      await q(
+        `INSERT INTO source_throttles (client, source, locked_until)
+         VALUES ($1, $2, now() + make_interval(mins => $3))
+         ON CONFLICT (client, source) DO UPDATE SET locked_until = EXCLUDED.locked_until, updated_at = now()`,
+        [client, ip, DVPN_SOURCE_COOLDOWN_MINUTES],
+      );
+    }
+    const globalCount = Number(counts.global_count);
+    if (globalCount >= DVPN_MAX_GLOBAL_FAILS) {
+      const exponent = Math.min(globalCount - DVPN_MAX_GLOBAL_FAILS, 7);
+      const delayMs = Math.min(DVPN_GLOBAL_DELAY_MAX_MS, DVPN_GLOBAL_DELAY_BASE_MS * (2 ** exponent));
+      await wait(delayMs);
+    }
+    return { sourceFailures: Number(counts.by_source), globalFailures: globalCount };
+  }
+
+  async function assertDvVpnPolicy(client, ip) {
+    await assertDvVpnSourceAllowed(client, ip);
+  }
   const subjKey = (client, subject) => `s:${client}:${subject}`.slice(0, 200);
   const event = (client, subject, kind, ip = '') => q('INSERT INTO events (client, subject, kind, ip) VALUES ($1, $2, $3, $4)', [client, subject, kind, ip]);
 
