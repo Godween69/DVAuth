@@ -220,14 +220,14 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
         const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: '10.20.0.1' }, secret: SECRET_C });
         assert.equal(failed.json.error, 'invalid_code');
       }
-      const exhausted = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.20.0.1' }, secret: SECRET_C });
+      const exhausted = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(exhausted.json.error, 'CHALLENGE_EXHAUSTED');
       const repeat = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: code(enrolled.secret, 1), ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(repeat.json.error, 'CHALLENGE_EXHAUSTED');
 
-      const next = await i('POST', '/v1/login/begin', { body: { subject: VPN1, ip: '10.20.0.2' }, secret: SECRET_C });
+      const next = await i('POST', '/v1/login/begin', { body: { subject: VPN1, ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(next.status, 200);
-      const success = await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: code(enrolled.secret, 1), ip: '10.20.0.2' }, secret: SECRET_C });
+      const success = await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: code(enrolled.secret, 1), ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(success.status, 200);
       assert.equal(success.json.subject, VPN1);
       await clear();
