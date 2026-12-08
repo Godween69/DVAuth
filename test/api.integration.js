@@ -202,10 +202,14 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
   });
 
   describe('отдельная политика DV-VPN', () => {
-    const VPN = 'godween-owner';
+    const VPN1 = 'godween-owner-challenge';
+    const VPN2 = 'godween-owner-isolation';
+    const VPN3 = 'godween-owner-source';
+    const VPN4 = 'godween-owner-global';
+    const VPN5 = 'godween-owner-chat';
     it('пять ошибок сжигают только challenge; subject не блокируется, новая попытка доступна после пароля', async () => {
-      const enrolled = await enrollTotp(VPN, SECRET_C);
-      const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.20.0.1' }, secret: SECRET_C });
+      const enrolled = await enrollTotp(VPN1, SECRET_C);
+      const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN1, ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(begin.json.expiresIn, 180);
       for (let n = 0; n < 4; n++) {
         const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.20.0.1' }, secret: SECRET_C });
@@ -216,33 +220,32 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
       const repeat = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: code(enrolled.secret, 1), ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(repeat.json.error, 'CHALLENGE_EXHAUSTED');
 
-      const next = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.20.0.2' }, secret: SECRET_C });
+      const next = await i('POST', '/v1/login/begin', { body: { subject: VPN1, ip: '10.20.0.2' }, secret: SECRET_C });
       assert.equal(next.status, 200);
       const success = await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: code(enrolled.secret, 1), ip: '10.20.0.2' }, secret: SECRET_C });
       assert.equal(success.status, 200);
-      assert.equal(success.json.subject, VPN);
+      assert.equal(success.json.subject, VPN1);
       await clear();
     });
 
     it('счётчики DV-VPN изолированы от DVCloud и DVMail', async () => {
-      const enrolled = await enrollTotp(VPN, SECRET_C);
-      const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.21.0.1' }, secret: SECRET_C });
+      const enrolled = await enrollTotp(VPN2, SECRET_C);
+      const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN2, ip: '10.21.0.1' }, secret: SECRET_C });
       for (let n = 0; n < 5; n++) {
         const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.21.0.1' }, secret: SECRET_C });
         assert.ok(['invalid_code', 'CHALLENGE_EXHAUSTED'].includes(failed.json.error));
       }
-      await enrollTotp(VPN, SECRET_A);
-      const cloudBegin = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.21.0.1' }, secret: SECRET_A });
-      const cloudOk = await i('POST', '/v1/login/code', { body: { ticket: cloudBegin.json.ticket, code: code((await i('POST', '/v1/totp/begin', { body: { subject: 'unused' }, secret: SECRET_A })).json.secret), ip: '10.21.0.1' }, secret: SECRET_A });
-      assert.notEqual(cloudOk.json.error, 'SECOND_FACTOR_THROTTLED');
-      assert.notEqual(cloudOk.json.error, 'locked');
+      const cloudEnrolled = await enrollTotp(VPN2, SECRET_A);
+      const cloudBegin = await i('POST', '/v1/login/begin', { body: { subject: VPN2, ip: '10.21.0.1' }, secret: SECRET_A });
+      const cloudOk = await i('POST', '/v1/login/code', { body: { ticket: cloudBegin.json.ticket, code: code(cloudEnrolled.secret, 1), ip: '10.21.0.1' }, secret: SECRET_A });
+      assert.equal(cloudOk.status, 200);
       await clear();
     });
 
     it('десять ошибок с источника включают только его 15-минутное охлаждение', async () => {
-      await enrollTotp(VPN, SECRET_C);
+      await enrollTotp(VPN3, SECRET_C);
       for (let challenge = 0; challenge < 2; challenge++) {
-        const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.22.0.1' }, secret: SECRET_C });
+        const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_C });
         for (let n = 0; n < 5; n++) {
           const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.22.0.1' }, secret: SECRET_C });
           if (challenge === 1 && n === 4) assert.equal(failed.json.error, 'CHALLENGE_EXHAUSTED');
@@ -257,30 +260,33 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
     });
 
     it('после 20 ошибок за 15 минут задержка растёт экспоненциально и ограничена 30 секундами', async () => {
-      await enrollTotp(VPN, SECRET_C);
+      await enrollTotp(VPN4, SECRET_C);
       for (let challenge = 0; challenge < 4; challenge++) {
         const source = `10.23.0.${challenge + 1}`;
-        const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: source }, secret: SECRET_C });
+        const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN4, ip: source }, secret: SECRET_C });
         for (let n = 0; n < 5; n++) {
           await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: source }, secret: SECRET_C });
         }
       }
       assert.deepEqual(delays, [250]);
-      const next = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.23.0.5' }, secret: SECRET_C });
+      const next = await i('POST', '/v1/login/begin', { body: { subject: VPN4, ip: '10.23.0.5' }, secret: SECRET_C });
       await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: '111111', ip: '10.23.0.5' }, secret: SECRET_C });
       assert.deepEqual(delays, [250, 500]);
       await clear();
     });
 
     it('пять неверных чисел сжигают только DV-VPN chat challenge типизированной ошибкой', async () => {
-      await linkChat(VPN, '@owner:' + SERVER, SECRET_C);
-      const ticket = await i('POST', '/v1/login/begin', { body: { subject: VPN, ip: '10.24.0.1' }, secret: SECRET_C });
+      const ownerToken = 'tok-owner-dv-vpn';
+      openid.set(ownerToken, '@owner:' + SERVER);
+      await linkChat(VPN5, '@owner:' + SERVER, SECRET_C);
+      const ticket = await i('POST', '/v1/login/begin', { body: { subject: VPN5, ip: '10.24.0.1' }, secret: SECRET_C });
       const started = await i('POST', '/v1/login/chat/start', { body: { ticket: ticket.json.ticket, ip: '10.24.0.1' }, secret: SECRET_C });
+      const wrong = String((Number(started.json.number) % 800) + 101);
       for (let n = 0; n < 4; n++) {
-        const failed = await pb('POST', '/v1/chat/confirm', { body: { challenge: started.json.challenge, number: wrongNumber(started.json.number), openid: 'tok-lena-aaaaaaaa' } });
+        const failed = await pb('POST', '/v1/chat/confirm', { body: { challenge: started.json.challenge, number: wrong, openid: ownerToken } });
         assert.equal(failed.json.error, 'invalid_number');
       }
-      const exhausted = await pb('POST', '/v1/chat/confirm', { body: { challenge: started.json.challenge, number: wrongNumber(started.json.number), openid: 'tok-lena-aaaaaaaa' } });
+      const exhausted = await pb('POST', '/v1/chat/confirm', { body: { challenge: started.json.challenge, number: wrong, openid: ownerToken } });
       assert.equal(exhausted.json.error, 'CHALLENGE_EXHAUSTED');
       await clear();
     });
