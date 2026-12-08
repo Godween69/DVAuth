@@ -58,6 +58,19 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
     if (row && new Date(row.locked_until).getTime() > Date.now()) {
       throw new ApiError(429, 'SECOND_FACTOR_THROTTLED', 'Слишком много попыток с этого адреса. Повторите позже.');
     }
+
+    // Восстанавливаем cooldown из durable attempts после миграции/потери вспомогательной строки.
+    const recent = (await q(
+      'SELECT count(*)::int AS failures FROM attempts WHERE client = $1 AND ip = $2 AND at > now() - make_interval(mins => $3)',
+      [client, ip, DVPN_SOURCE_WINDOW_MINUTES],
+    )).rows[0];
+    if (Number(recent?.failures ?? 0) >= DVPN_MAX_SOURCE_FAILS) {
+      await q(
+        'INSERT INTO source_throttles (client, source, locked_until, updated_at) VALUES ($1, $2, now() + make_interval(mins => $3), now()) ON CONFLICT (client, source) DO UPDATE SET locked_until = GREATEST(source_throttles.locked_until, EXCLUDED.locked_until), updated_at = now()',
+        [client, ip, DVPN_SOURCE_COOLDOWN_MINUTES],
+      );
+      throw new ApiError(429, 'SECOND_FACTOR_THROTTLED', 'Слишком много попыток с этого адреса. Повторите позже.');
+    }
   }
 
   async function recordDvVpnFail(client, subject, ip) {
