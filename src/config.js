@@ -29,6 +29,7 @@ export function parseClients(raw) {
     const secondFactorPolicy = c.secondFactorPolicy ?? 'default';
     if (!['default', 'dv-vpn'].includes(secondFactorPolicy)) throw new Error(`DVAUTH_CLIENTS: неизвестная secondFactorPolicy для ${c.id}`);
     if (secondFactorPolicy === 'dv-vpn' && c.id !== 'dv-vpn') throw new Error('secondFactorPolicy dv-vpn разрешена только приложению с id dv-vpn');
+    if (c.id === 'dv-vpn' && secondFactorPolicy !== 'dv-vpn') throw new Error('Приложение dv-vpn обязано явно использовать secondFactorPolicy dv-vpn');
     return { id: c.id, title: c.title, secondFactorPolicy, secretHash: createHash('sha256').update(c.secret).digest() };
   });
 }
