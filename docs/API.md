@@ -66,8 +66,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 `POST /v1/login/begin`  `{"subject", "ip"}`
 
 Ответ `{"required": false}`, если второго фактора нет, иначе
-`{"required": true, "ticket": "...", "methods": [...]}`. Может ответить 429, если по человеку
-или адресу слишком много неудач.
+`{"required": true, "ticket": "...", "methods": [...]}`. Для `dv-vpn` дополнительно возвращается
+`expiresIn: 180`; ticket действует 180 секунд, пять неверных кодов исчерпывают только этот challenge
+(`CHALLENGE_EXHAUSTED`). Новая попытка выдаётся новым вызовом после успешной проверки пароля.
+При превышении лимита источника возвращается `SECOND_FACTOR_THROTTLED`.
 
 `POST /v1/login/code`  `{"ticket", "code", "ip"}`
 
