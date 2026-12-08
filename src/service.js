@@ -310,7 +310,7 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
       if (dvVpn && Number(ch.fails) >= MAX_TICKET_FAILS) {
         throw new ApiError(401, 'CHALLENGE_EXHAUSTED', 'Попытки этой попытки входа исчерпаны. Начните вход после повторной проверки пароля.');
       }
-      throw new ApiError(404, 'not_found', 'Запрос входа не найден или устарел');
+      return bad(404, 'not_found', 'Запрос входа не найден или устарел');
     }
 
     if (number !== ch.number) {
