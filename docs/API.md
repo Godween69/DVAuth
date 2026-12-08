@@ -84,13 +84,13 @@ SPDX-License-Identifier: AGPL-3.0-only
 `POST /v1/login/chat/status`  `{"ticket"}`
 
 Ответ `{"state": "pending"|"approved"|"failed"|"none", "subject"?}`. `approved` выдаётся один раз:
-после него талон сгорает. `failed`: запрос отменён (три неверных числа, чужой аккаунт чата) или
+после него талон сгорает. `failed`: запрос отменён (три неверных числа по default policy, пять по `dv-vpn`, чужой аккаунт чата) или
 время вышло.
 
 `POST /v1/check`  `{"subject", "code", "ip"}`
 
 Проверка кода (TOTP или запасного) для чувствительных действий в приложении. Ответ
-`{"ok": true}` или 401. Неудачи считаются в блокировку, запасной код при успехе сгорает.
+`{"ok": true}` или 401. Неудачи учитываются в rate limit выбранной policy; запасной код при успехе сгорает. Для `dv-vpn` `/v1/check` использует source cooldown и progressive delay (у этого endpoint нет login challenge).
 
 ## Коды из приложения (TOTP)
 
