@@ -86,6 +86,9 @@ export function createService({ db, cfg, matrix, wait = (ms) => new Promise((res
   }
 
   async function assertDvVpnPolicy(client, ip) {
+    if (typeof ip !== 'string' || ip.length === 0 || ip === 'unknown') {
+      throw new ApiError(400, 'source_address_required', 'Для политики dv-vpn приложение обязано передавать настоящий IP-адрес источника');
+    }
     await assertDvVpnSourceAllowed(client, ip);
   }
   const subjKey = (client, subject) => `s:${client}:${subject}`.slice(0, 200);
