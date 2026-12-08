@@ -53,4 +53,7 @@ test('DV-VPN policy is explicit and cannot be assigned to another application', 
   assert.throws(() => parseClients(JSON.stringify([
     { id: 'dv-vpn', title: 'DV VPN', secret: SECRET, secondFactorPolicy: 'unknown' },
   ])), /неизвестная secondFactorPolicy/);
+  assert.throws(() => parseClients(JSON.stringify([
+    { id: 'dv-vpn', title: 'DV VPN', secret: SECRET },
+  ])), /обязано явно использовать secondFactorPolicy/);
 });
