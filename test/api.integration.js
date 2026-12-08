@@ -38,6 +38,10 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
   const i = (m, p, o) => call(intBase, m, p, o);
   const pb = (m, p, o) => call(pubBase, m, p, o);
   const code = (secretB32, shift = 0) => hotp(base32Decode(secretB32), Math.floor(Date.now() / 30000) + shift);
+  const wrongCode = (secretB32) => {
+    const valid = new Set([-1, 0, 1].map((shift) => code(secretB32, shift)));
+    return ['000000', '111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888', '999999'].find((value) => !valid.has(value)) ?? '000001';
+  };
   const clear = async () => {
     await pool.query('DELETE FROM attempts');
     await pool.query('DELETE FROM source_throttles');
@@ -209,10 +213,11 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
     const VPN5 = 'godween-owner-chat';
     it('пять ошибок сжигают только challenge; subject не блокируется, новая попытка доступна после пароля', async () => {
       const enrolled = await enrollTotp(VPN1, SECRET_C);
+      const invalid = wrongCode(enrolled.secret);
       const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN1, ip: '10.20.0.1' }, secret: SECRET_C });
       assert.equal(begin.json.expiresIn, 180);
       for (let n = 0; n < 4; n++) {
-        const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.20.0.1' }, secret: SECRET_C });
+        const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: '10.20.0.1' }, secret: SECRET_C });
         assert.equal(failed.json.error, 'invalid_code');
       }
       const exhausted = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.20.0.1' }, secret: SECRET_C });
@@ -230,9 +235,10 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
 
     it('счётчики DV-VPN изолированы от DVCloud и DVMail', async () => {
       const enrolled = await enrollTotp(VPN2, SECRET_C);
+      const invalid = wrongCode(enrolled.secret);
       const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN2, ip: '10.21.0.1' }, secret: SECRET_C });
       for (let n = 0; n < 5; n++) {
-        const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.21.0.1' }, secret: SECRET_C });
+        const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: '10.21.0.1' }, secret: SECRET_C });
         assert.ok(['invalid_code', 'CHALLENGE_EXHAUSTED'].includes(failed.json.error));
       }
       const cloudEnrolled = await enrollTotp(VPN2, SECRET_A);
@@ -243,11 +249,12 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
     });
 
     it('десять ошибок с источника включают только его 15-минутное охлаждение', async () => {
-      await enrollTotp(VPN3, SECRET_C);
+      const enrolled = await enrollTotp(VPN3, SECRET_C);
+      const invalid = wrongCode(enrolled.secret);
       for (let challenge = 0; challenge < 2; challenge++) {
         const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN3, ip: '10.22.0.1' }, secret: SECRET_C });
         for (let n = 0; n < 5; n++) {
-          const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: '10.22.0.1' }, secret: SECRET_C });
+          const failed = await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: '10.22.0.1' }, secret: SECRET_C });
           if (challenge === 1 && n === 4) assert.equal(failed.json.error, 'CHALLENGE_EXHAUSTED');
         }
       }
@@ -268,17 +275,18 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
     });
 
     it('после 20 ошибок за 15 минут задержка растёт экспоненциально и ограничена 30 секундами', async () => {
-      await enrollTotp(VPN4, SECRET_C);
+      const enrolled = await enrollTotp(VPN4, SECRET_C);
+      const invalid = wrongCode(enrolled.secret);
       for (let challenge = 0; challenge < 4; challenge++) {
         const source = `10.23.0.${challenge + 1}`;
         const begin = await i('POST', '/v1/login/begin', { body: { subject: VPN4, ip: source }, secret: SECRET_C });
         for (let n = 0; n < 5; n++) {
-          await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: '111111', ip: source }, secret: SECRET_C });
+          await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: source }, secret: SECRET_C });
         }
       }
       assert.deepEqual(delays, [250]);
       const next = await i('POST', '/v1/login/begin', { body: { subject: VPN4, ip: '10.23.0.5' }, secret: SECRET_C });
-      await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: '111111', ip: '10.23.0.5' }, secret: SECRET_C });
+      await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: invalid, ip: '10.23.0.5' }, secret: SECRET_C });
       assert.deepEqual(delays, [250, 500]);
       await clear();
     });
