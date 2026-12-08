@@ -284,10 +284,10 @@ describe('DV Auth (настоящий Postgres, поддельный Synapse)', 
           await i('POST', '/v1/login/code', { body: { ticket: begin.json.ticket, code: invalid, ip: source }, secret: SECRET_C });
         }
       }
-      assert.deepEqual(delays, [250]);
+      assert.deepEqual(delays, [1000]);
       const next = await i('POST', '/v1/login/begin', { body: { subject: VPN4, ip: '10.23.0.5' }, secret: SECRET_C });
       await i('POST', '/v1/login/code', { body: { ticket: next.json.ticket, code: invalid, ip: '10.23.0.5' }, secret: SECRET_C });
-      assert.deepEqual(delays, [250, 500]);
+      assert.deepEqual(delays, [1000, 2000]);
       await clear();
     });
 
