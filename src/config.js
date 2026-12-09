@@ -26,7 +26,11 @@ export function parseClients(raw) {
     seen.add(c.id);
     if (typeof c.title !== 'string' || c.title.length < 1 || c.title.length > 40) throw new Error(`DVAUTH_CLIENTS: название приложения ${c.id}: от 1 до 40 символов`);
     if (typeof c.secret !== 'string' || c.secret.length < 32) throw new Error(`DVAUTH_CLIENTS: секрет приложения ${c.id} не короче 32 символов`);
-    return { id: c.id, title: c.title, secretHash: createHash('sha256').update(c.secret).digest() };
+    const secondFactorPolicy = c.secondFactorPolicy ?? 'default';
+    if (!['default', 'dv-vpn'].includes(secondFactorPolicy)) throw new Error(`DVAUTH_CLIENTS: неизвестная secondFactorPolicy для ${c.id}`);
+    if (secondFactorPolicy === 'dv-vpn' && c.id !== 'dv-vpn') throw new Error('secondFactorPolicy dv-vpn разрешена только приложению с id dv-vpn');
+    if (c.id === 'dv-vpn' && secondFactorPolicy !== 'dv-vpn') throw new Error('Приложение dv-vpn обязано явно использовать secondFactorPolicy dv-vpn');
+    return { id: c.id, title: c.title, secondFactorPolicy, secretHash: createHash('sha256').update(c.secret).digest() };
   });
 }
 

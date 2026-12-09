@@ -39,3 +39,21 @@ test('чат: имя сервера и адрес задаются вместе,
   const c = loadConfig({ ...base, DVAUTH_TOTP_KEY: '', DVAUTH_MATRIX_SERVER_NAME: 'a.b', DVAUTH_MATRIX_URL: 'http://127.0.0.1:8008/' });
   assert.equal(c.matrixUrl, 'http://127.0.0.1:8008');
 });
+
+test('DV-VPN policy is explicit and cannot be assigned to another application', () => {
+  const clients = parseClients(JSON.stringify([
+    { id: 'cloud', title: 'DV Cloud', secret: SECRET },
+    { id: 'dv-vpn', title: 'DV VPN', secret: SECRET, secondFactorPolicy: 'dv-vpn' },
+  ]));
+  assert.equal(clients[0].secondFactorPolicy, 'default');
+  assert.equal(clients[1].secondFactorPolicy, 'dv-vpn');
+  assert.throws(() => parseClients(JSON.stringify([
+    { id: 'cloud', title: 'DV Cloud', secret: SECRET, secondFactorPolicy: 'dv-vpn' },
+  ])), /только приложению с id dv-vpn/);
+  assert.throws(() => parseClients(JSON.stringify([
+    { id: 'dv-vpn', title: 'DV VPN', secret: SECRET, secondFactorPolicy: 'unknown' },
+  ])), /неизвестная secondFactorPolicy/);
+  assert.throws(() => parseClients(JSON.stringify([
+    { id: 'dv-vpn', title: 'DV VPN', secret: SECRET },
+  ])), /обязано явно использовать secondFactorPolicy/);
+});
